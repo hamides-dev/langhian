@@ -348,7 +348,7 @@ pub fn capture_selection(
 
     if prefer_markdown
         && let Some(ref plain) = captured
-        && !langhian_core::contains_markdown_structure(plain)
+        && !langhian_core::has_explicit_markdown_syntax(plain)
         && let Ok(html) = clipboard.get().html()
         && let Some(md) = langhian_core::html_fragment_to_markdown(&html)
     {
