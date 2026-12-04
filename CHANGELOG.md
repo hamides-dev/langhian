@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.1](https://github.com/hamides-dev/langhian/compare/v0.6.0...v0.6.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **rtl,ui:** fix Persian/RTL mixed-BiDi clipping, typography, and Markdown capture ([4124007](https://github.com/hamides-dev/langhian/commit/41240073af39dd8747f43891f25dbde8c784b1f4))
+* **rtl,ui:** fix Persian/RTL mixed-BiDi clipping, typography, and Markdown capture ([d639710](https://github.com/hamides-dev/langhian/commit/d63971098e624ce634584143b064851febb1e2f7))
+
 ## [0.6.0](https://github.com/hamides-dev/langhian/compare/v0.5.0...v0.6.0) (2026-11-17)
 
 

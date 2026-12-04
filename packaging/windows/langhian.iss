@@ -6,7 +6,7 @@
 
 ; x-release-please-start-version
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.0"
+  #define MyAppVersion "0.6.1"
 #endif
 ; x-release-please-end
 
