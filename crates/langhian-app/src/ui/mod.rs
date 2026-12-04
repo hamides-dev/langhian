@@ -4,6 +4,7 @@ pub mod icons;
 pub mod modal;
 pub mod onboarding;
 pub mod rtl_editor;
+pub mod rtl_text;
 pub mod snip_overlay;
 pub mod theme;
 pub mod voice_player;

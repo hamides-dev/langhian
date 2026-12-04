@@ -17,8 +17,8 @@ pub use lang_detect::{
     resolve_bidirectional_direction,
 };
 pub use markdown::{
-    InlineSpan, MarkdownBlock, contains_markdown_structure, html_fragment_to_markdown,
-    parse_inline_spans, parse_markdown_blocks,
+    InlineSpan, MarkdownBlock, contains_markdown_structure, has_explicit_markdown_syntax,
+    html_fragment_to_markdown, parse_inline_spans, parse_markdown_blocks,
 };
 pub use models::{
     AppConfig, CapabilitySource, LanguageOption, ModelCatalogEntry, ModelProfile, PromptPreset,

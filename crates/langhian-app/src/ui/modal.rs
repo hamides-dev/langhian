@@ -2,15 +2,15 @@ use crate::ui::icons::{ProviderLogoKind, UiIcon, app_logo, provider_logo, ui_ico
 use crate::ui::rtl_editor::{self, rtl_editor};
 use crate::ui::theme::{
     FramelessShellKind, aligned_text, badge_style, elevated_box_style, font_for_text, font_for_ui,
-    ghost_button_style, hairline_divider, has_rich_markdown, keycap, palette_for,
-    pill_button_style, render_markdown_with_highlights, rtl_row, seamless_editor_style,
-    sleek_scrollable, square_icon_button, window_close_button_style, wrap_frameless_resize_frame,
+    ghost_button_style, hairline_divider, keycap, palette_for, pill_button_style,
+    render_markdown_with_highlights, rtl_row, seamless_editor_style, sleek_scrollable,
+    square_icon_button, window_close_button_style, wrap_frameless_resize_frame,
 };
 use iced::font::Weight;
 use iced::widget::{Space, button, column, container, image, mouse_area, row, text, tooltip};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding, window};
 use langhian_core::{
-    AppConfig, SpeechAudio, TextSegment, Translator, VocabEntry, VocabMatcher,
+    AppConfig, SpeechAudio, TextSegment, Translator, VocabEntry, VocabMatcher, detect_direction,
     find_vocab_match_index, language_display_name,
 };
 use std::collections::HashSet;
@@ -324,11 +324,13 @@ pub fn view_modal<'a>(
             ghost_button_style(mode, state.copied_source),
         );
 
+        let src_is_rtl = detect_direction(&source_text_preview, None).is_rtl();
         let editor = rtl_editor(&state.source_editor)
             .placeholder(i18n.t("translate.source_placeholder"))
             .on_action(ModalMsg::EditSourceAction)
             .font(src_font)
             .size(14.0)
+            .line_height(if src_is_rtl { 1.65 } else { 1.45 })
             .padding([4, 6])
             .width(Length::Fill)
             .height(Length::Fill)
@@ -347,8 +349,9 @@ pub fn view_modal<'a>(
     };
 
     // 2) Borderless Output Area
-    let has_md = has_rich_markdown(&state.translated_text, config.preserve_markdown);
-    let show_selectable_editor = !has_md || state.output_force_selectable;
+    // Render all translations with the BiDi-safe rich reader by default for crisp RTL/LTR
+    // wrapping, line spacing, and inline vocab highlights; allow toggling to selectable editor anytime.
+    let show_selectable_editor = state.output_force_selectable;
     let output_ready = !state.is_loading
         && state.error_message.is_none()
         && !state.translated_text.trim().is_empty();
@@ -430,7 +433,7 @@ pub fn view_modal<'a>(
 
     let mut footer_actions: Vec<Element<'a, ModalMsg>> =
         vec![settings_btn.into(), speaker_btn.into(), star_btn.into()];
-    if has_md && output_ready {
+    if output_ready {
         footer_actions.push(
             square_icon_button(
                 ui_icon(
@@ -565,12 +568,15 @@ pub fn view_modal<'a>(
             Some(&state.effective_target_lang),
             Weight::Normal,
         );
+        let out_is_rtl =
+            detect_direction(&state.translated_text, Some(&state.effective_target_lang)).is_rtl();
         let editor = rtl_editor(&state.output_editor)
             .read_only(true)
             .on_action(ModalMsg::EditOutputAction)
             .font(out_font)
             .size(14.5)
-            .padding([4, 6])
+            .line_height(if out_is_rtl { 1.65 } else { 1.45 })
+            .padding([6, 10])
             .height(Length::Fill)
             .style(seamless_editor_style(mode));
 
@@ -622,7 +628,7 @@ pub fn view_modal<'a>(
                 mode,
                 14.5,
             ))
-            .padding(Padding::from([4, 6]))
+            .padding(Padding::from([6, 10]))
             .width(Length::Fill),
             mode,
         )

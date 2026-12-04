@@ -23,7 +23,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 static FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 
-fn font_system() -> &'static Mutex<FontSystem> {
+pub(crate) fn font_system() -> &'static Mutex<FontSystem> {
     FONT_SYSTEM.get_or_init(|| {
         let mut fs = FontSystem::new();
         for bytes in crate::ui::theme::bundled_fonts() {
@@ -33,7 +33,7 @@ fn font_system() -> &'static Mutex<FontSystem> {
     })
 }
 
-fn to_cosmic_attrs(font: Font) -> Attrs<'static> {
+pub(crate) fn to_cosmic_attrs(font: Font) -> Attrs<'static> {
     let family = match font.family {
         iced::font::Family::Name(name) => Family::Name(name),
         iced::font::Family::SansSerif => Family::SansSerif,
@@ -254,7 +254,11 @@ where
     }
 
     pub fn selection(&self) -> Option<String> {
-        self.0.borrow().cosmic_editor.copy_selection()
+        self.0.borrow().cosmic_editor.copy_selection().map(|raw| {
+            raw.replace("\u{200B}\n\u{200F}", " ")
+                .replace("\u{200B}\n", " ")
+                .replace('\u{200B}', "")
+        })
     }
 
     pub fn line_count(&self) -> usize {
@@ -509,6 +513,97 @@ where
 
 fn normalize_line_endings(input: &str) -> String {
     input.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn has_mixed_bidi(text: &str) -> bool {
+    let has_rtl = langhian_core::contains_rtl_script(text);
+    let has_ltr = text.chars().any(|c| c.is_ascii_alphanumeric());
+    has_rtl && has_ltr
+}
+
+fn measure_single_line(
+    fs: &mut FontSystem,
+    line: &str,
+    attrs: &Attrs<'static>,
+    size_px: f32,
+    line_h_px: f32,
+) -> f32 {
+    let mut b = Buffer::new(fs, Metrics::new(size_px, line_h_px));
+    b.set_wrap(fs, Wrap::None);
+    b.set_size(fs, Some(100_000.0), Some(line_h_px * 4.0));
+    b.set_text(fs, line, attrs, Shaping::Advanced, None);
+    b.layout_runs().map(|r| r.line_w).fold(0.0_f32, f32::max)
+}
+
+/// Pre-wraps read-only mixed BiDi text to avoid `cosmic-text 0.15`'s span-boundary wrap overflow.
+/// Soft breaks use `\u{200B}\n\u{200F}` (RTL) or `\u{200B}\n` (LTR) so `Content::selection()`
+/// restores spaces cleanly when copying.
+fn soft_wrap_mixed_bidi_text(
+    fs: &mut FontSystem,
+    text: &str,
+    attrs: &Attrs<'static>,
+    size_px: f32,
+    line_h_px: f32,
+    max_width: f32,
+) -> Option<String> {
+    // Only engage when cosmic-text's native wrap actually overflows max_width.
+    let mut probe = Buffer::new(fs, Metrics::new(size_px, line_h_px));
+    probe.set_wrap(fs, Wrap::Word);
+    probe.set_size(fs, Some(max_width), Some(1_000_000.0));
+    probe.set_text(fs, text, attrs, Shaping::Advanced, None);
+    let overflows = probe.layout_runs().any(|r| r.line_w > max_width + 0.5);
+    if !overflows {
+        return None;
+    }
+
+    let mut out_paragraphs: Vec<String> = Vec::new();
+    for para in text.split('\n') {
+        if para.trim().is_empty() {
+            out_paragraphs.push(para.to_string());
+            continue;
+        }
+        let is_rtl = detect_direction(para, None).is_rtl();
+        let words: Vec<&str> = para.split(' ').collect();
+        let mut wrapped_lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+
+        for word in words {
+            if cur.is_empty() {
+                cur.push_str(word);
+                continue;
+            }
+            let candidate = format!("{cur} {word}");
+            let measured = if is_rtl {
+                measure_single_line(
+                    fs,
+                    &format!("\u{200F}{candidate}"),
+                    attrs,
+                    size_px,
+                    line_h_px,
+                )
+            } else {
+                measure_single_line(fs, &candidate, attrs, size_px, line_h_px)
+            };
+            if measured <= max_width {
+                cur = candidate;
+            } else {
+                wrapped_lines.push(std::mem::take(&mut cur));
+                cur.push_str(word);
+            }
+        }
+        if !cur.is_empty() {
+            wrapped_lines.push(cur);
+        }
+
+        let sep = if is_rtl {
+            "\u{200B}\n\u{200F}"
+        } else {
+            "\u{200B}\n"
+        };
+        out_paragraphs.push(wrapped_lines.join(sep));
+    }
+
+    Some(out_paragraphs.join("\n"))
 }
 
 fn extract_buffer_text(buffer: &Buffer) -> String {
@@ -1049,15 +1144,37 @@ where
             let attrs = to_cosmic_attrs(font);
             let wrap = to_cosmic_wrap(self.wrapping);
 
-            if internal.dirty_render {
-                let text = internal.cached_text.clone();
+            let mut display_text = internal.cached_text.clone();
+            let mut used_soft_wrap = false;
+            if self.read_only
+                && width > 24.0
+                && has_mixed_bidi(&display_text)
+                && let Some(wrapped) = soft_wrap_mixed_bidi_text(
+                    &mut fs,
+                    &display_text,
+                    &attrs,
+                    size_px,
+                    line_h_px,
+                    (width - 4.0).max(24.0),
+                )
+            {
+                display_text = wrapped;
+                used_soft_wrap = true;
+            }
+
+            if internal.dirty_render || used_soft_wrap || self.read_only {
                 let cur = internal.cosmic_editor.cursor();
                 let sel = internal.cosmic_editor.selection();
                 internal.cosmic_editor.with_buffer_mut(|b| {
-                    b.set_text(&mut fs, &text, &attrs, Shaping::Advanced, None);
+                    b.set_text(&mut fs, &display_text, &attrs, Shaping::Advanced, None);
                 });
-                internal.cosmic_editor.set_selection(sel);
-                internal.cosmic_editor.set_cursor(cur);
+                if !used_soft_wrap {
+                    internal.cosmic_editor.set_selection(sel);
+                    internal.cosmic_editor.set_cursor(cur);
+                } else {
+                    internal.cosmic_editor.set_selection(CosmicSelection::None);
+                    internal.cosmic_editor.set_cursor(CosmicCursor::new(0, 0));
+                }
             }
 
             internal.cosmic_editor.with_buffer_mut(|b| {
@@ -1067,21 +1184,25 @@ where
                     }
                 }
                 b.set_metrics(&mut fs, Metrics::new(size_px, line_h_px));
-                b.set_wrap(&mut fs, wrap);
+                b.set_wrap(&mut fs, if used_soft_wrap { Wrap::None } else { wrap });
                 b.set_size(&mut fs, Some(width.max(1.0)), Some(1_000_000.0));
             });
             internal.cosmic_editor.shape_as_needed(&mut fs, false);
             internal.content_height = internal.cosmic_editor.with_buffer(measure_content_height);
 
-            if internal.dirty_render {
-                internal.render_editor = Renderer::Editor::with_text(&internal.cached_text);
+            if internal.dirty_render || used_soft_wrap || self.read_only {
+                internal.render_editor = Renderer::Editor::with_text(&display_text);
             }
             internal.render_editor.update(
                 Size::new(width.max(1.0), 1_000_000.0),
                 font,
                 Pixels(size_px),
                 self.line_height,
-                self.wrapping,
+                if used_soft_wrap {
+                    Wrapping::None
+                } else {
+                    self.wrapping
+                },
                 &mut text::highlighter::PlainText,
             );
 
@@ -1849,5 +1970,36 @@ mod tests {
         let rects = compute_selection_rects(&buf, CosmicCursor::new(0, 0), CosmicCursor::new(0, 5));
         assert_eq!(rects.len(), 1);
         assert!(rects[0].x < 1.0 && rects[0].width > 15.0);
+    }
+
+    #[test]
+    fn read_only_mixed_bidi_soft_wrap_prevents_overflow_and_restores_spaces_on_copy() {
+        let sample = "فری‌روتینگ (Freerouting) روی این برد ویا قرار می‌دهد (۴۰ ویا در یک اجرای نمونه). سپس مرحله پاکسازی آن‌ها را حذف می‌کند؛ زیرا DRC کی‌کاد هر کدام را به عنوان items_not_allowed علامت‌گذاری می‌کند.";
+        let font = crate::ui::theme::font_for_ui(
+            langhian_core::TextDirection::Rtl,
+            iced::font::Weight::Normal,
+        );
+        let attrs = to_cosmic_attrs(font);
+        let mut fs = font_system().lock().unwrap();
+        let wrapped = soft_wrap_mixed_bidi_text(&mut fs, sample, &attrs, 14.5, 24.0, 500.0)
+            .expect("mixed BiDi sample overflows cosmic-text 0.15 at 500px and should soft-wrap");
+
+        let mut buf = Buffer::new(&mut fs, Metrics::new(14.5, 24.0));
+        buf.set_wrap(&mut fs, Wrap::None);
+        buf.set_size(&mut fs, Some(500.0), Some(1000.0));
+        buf.set_text(&mut fs, &wrapped, &attrs, Shaping::Advanced, None);
+        for run in buf.layout_runs() {
+            assert!(
+                run.line_w <= 500.5,
+                "soft-wrapped line exceeded width: {:.2}",
+                run.line_w
+            );
+        }
+
+        let restored = wrapped
+            .replace("\u{200B}\n\u{200F}", " ")
+            .replace("\u{200B}\n", " ")
+            .replace('\u{200B}', "");
+        assert_eq!(restored, sample);
     }
 }

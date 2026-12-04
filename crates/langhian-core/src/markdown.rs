@@ -14,6 +14,7 @@ pub enum MarkdownBlock {
     },
     ListItem {
         marker: String,
+        indent: u8,
         spans: Vec<InlineSpan>,
     },
     Blockquote {
@@ -29,7 +30,12 @@ pub enum MarkdownBlock {
     HorizontalRule,
 }
 
-pub fn contains_markdown_structure(text: &str) -> bool {
+/// Returns `true` when `text` already contains explicit Markdown syntax tokens
+/// (headings, unordered list markers, quotes, fenced code, bold, or inline code).
+/// Unlike [`contains_markdown_structure`], plain numbered prose like `"1. ..."` alone
+/// does not trigger this check, so browser HTML selections with `<ul>`/`<li>`/`<code>`
+/// can still be converted to full Markdown.
+pub fn has_explicit_markdown_syntax(text: &str) -> bool {
     for line in text.lines() {
         let trimmed = line.trim_start();
         if trimmed.starts_with("# ")
@@ -38,14 +44,31 @@ pub fn contains_markdown_structure(text: &str) -> bool {
             || trimmed.starts_with("#### ")
             || trimmed.starts_with("- ")
             || trimmed.starts_with("* ")
+            || trimmed.starts_with("+ ")
             || trimmed.starts_with("> ")
             || trimmed.starts_with("```")
-            || is_ordered_list_line(trimmed).is_some()
         {
             return true;
         }
     }
     text.contains("**") || (text.matches('`').count() >= 2)
+}
+
+pub fn contains_markdown_structure(text: &str) -> bool {
+    if has_explicit_markdown_syntax(text) {
+        return true;
+    }
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("• ")
+            || trimmed.starts_with("◦ ")
+            || trimmed.starts_with("▪ ")
+            || is_ordered_list_line(trimmed).is_some()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn parse_markdown_blocks(input: &str) -> Vec<MarkdownBlock> {
@@ -125,24 +148,28 @@ pub fn parse_markdown_blocks(input: &str) -> Vec<MarkdownBlock> {
             continue;
         }
 
-        // Unordered list
-        if let Some(rest) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("• "))
-        {
+        // Unordered list (preserving nested indentation depth)
+        let indent = leading_indent_level(raw_line);
+        if let Some((explicit_hollow, rest)) = strip_unordered_marker(trimmed) {
+            let marker = if explicit_hollow || indent > 0 {
+                "◦".to_string()
+            } else {
+                "•".to_string()
+            };
             blocks.push(MarkdownBlock::ListItem {
-                marker: "•".to_string(),
+                marker,
+                indent,
                 spans: parse_inline_spans(rest.trim()),
             });
             i += 1;
             continue;
         }
 
-        // Ordered list
+        // Ordered list (ASCII, Persian, or Arabic-Indic digits)
         if let Some((num, rest)) = is_ordered_list_line(trimmed) {
             blocks.push(MarkdownBlock::ListItem {
                 marker: format!("{num}."),
+                indent,
                 spans: parse_inline_spans(rest.trim()),
             });
             i += 1;
@@ -157,9 +184,10 @@ pub fn parse_markdown_blocks(input: &str) -> Vec<MarkdownBlock> {
             if next.is_empty()
                 || next.starts_with("```")
                 || next.starts_with("> ")
-                || next.starts_with("- ")
-                || next.starts_with("* ")
+                || strip_unordered_marker(next).is_some()
                 || next == "---"
+                || next == "***"
+                || next == "___"
                 || parse_heading_line(next).is_some()
                 || is_ordered_list_line(next).is_some()
             {
@@ -177,6 +205,31 @@ pub fn parse_markdown_blocks(input: &str) -> Vec<MarkdownBlock> {
     blocks
 }
 
+fn leading_indent_level(raw_line: &str) -> u8 {
+    let mut spaces = 0usize;
+    for ch in raw_line.chars() {
+        match ch {
+            ' ' => spaces += 1,
+            '\t' => spaces += 2,
+            _ => break,
+        }
+    }
+    (spaces / 2).min(4) as u8
+}
+
+fn strip_unordered_marker(trimmed: &str) -> Option<(bool, &str)> {
+    if let Some(rest) = trimmed.strip_prefix("◦ ") {
+        return Some((true, rest));
+    }
+    trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .or_else(|| trimmed.strip_prefix("+ "))
+        .or_else(|| trimmed.strip_prefix("• "))
+        .or_else(|| trimmed.strip_prefix("▪ "))
+        .map(|rest| (false, rest))
+}
+
 fn parse_heading_line(trimmed: &str) -> Option<(u8, &str)> {
     let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
     if (1..=6).contains(&hashes) {
@@ -188,14 +241,32 @@ fn parse_heading_line(trimmed: &str) -> Option<(u8, &str)> {
     None
 }
 
+fn is_list_digit(ch: char) -> bool {
+    ch.is_ascii_digit()
+        || ('\u{06F0}'..='\u{06F9}').contains(&ch)
+        || ('\u{0660}'..='\u{0669}').contains(&ch)
+}
+
 fn is_ordered_list_line(trimmed: &str) -> Option<(&str, &str)> {
-    let digits_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
-    if digits_len == 0 || digits_len > 4 {
+    let mut digit_chars = 0usize;
+    let mut digits_byte_end = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        if is_list_digit(ch) {
+            digit_chars += 1;
+            digits_byte_end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if digit_chars == 0 || digit_chars > 4 {
         return None;
     }
-    let after_digits = &trimmed[digits_len..];
-    if let Some(rest) = after_digits.strip_prefix(". ") {
-        Some((&trimmed[..digits_len], rest))
+    let after_digits = &trimmed[digits_byte_end..];
+    if let Some(rest) = after_digits
+        .strip_prefix(". ")
+        .or_else(|| after_digits.strip_prefix(") "))
+    {
+        Some((&trimmed[..digits_byte_end], rest))
     } else {
         None
     }
@@ -314,7 +385,7 @@ pub fn html_fragment_to_markdown(raw_html: &str) -> Option<String> {
     let mut md = String::with_capacity(fragment.len());
     let bytes = fragment.as_bytes();
     let mut i = 0usize;
-    let mut list_ordered_counter: Option<usize> = None;
+    let mut list_stack: Vec<Option<usize>> = Vec::new();
     let mut in_pre = false;
     let mut in_script_or_style = false;
 
@@ -353,12 +424,22 @@ pub fn html_fragment_to_markdown(raw_html: &str) -> Option<String> {
                     ensure_double_newline(&mut md);
                 }
                 "p" | "div" | "section" | "article" => {
-                    if !md.is_empty() && !md.ends_with("\n\n") {
-                        ensure_block_break(&mut md);
+                    let right_after_list_marker =
+                        md.ends_with("- ") || (md.ends_with(". ") && !list_stack.is_empty());
+                    if !md.is_empty() && !md.ends_with("\n\n") && !right_after_list_marker {
+                        if list_stack.is_empty() {
+                            ensure_block_break(&mut md);
+                        } else {
+                            ensure_single_newline(&mut md);
+                        }
                     }
                 }
                 "/p" | "/div" => {
-                    ensure_double_newline(&mut md);
+                    if list_stack.is_empty() {
+                        ensure_double_newline(&mut md);
+                    } else {
+                        ensure_single_newline(&mut md);
+                    }
                 }
                 "br" => {
                     if !md.ends_with('\n') {
@@ -366,20 +447,36 @@ pub fn html_fragment_to_markdown(raw_html: &str) -> Option<String> {
                     }
                 }
                 "ul" => {
-                    list_ordered_counter = None;
-                    ensure_block_break(&mut md);
+                    if list_stack.is_empty() {
+                        ensure_block_break(&mut md);
+                    } else {
+                        ensure_single_newline(&mut md);
+                    }
+                    list_stack.push(None);
                 }
                 "ol" => {
-                    list_ordered_counter = Some(1);
-                    ensure_block_break(&mut md);
+                    if list_stack.is_empty() {
+                        ensure_block_break(&mut md);
+                    } else {
+                        ensure_single_newline(&mut md);
+                    }
+                    list_stack.push(Some(1));
                 }
                 "/ul" | "/ol" => {
-                    list_ordered_counter = None;
-                    ensure_double_newline(&mut md);
+                    list_stack.pop();
+                    if list_stack.is_empty() {
+                        ensure_double_newline(&mut md);
+                    } else {
+                        ensure_single_newline(&mut md);
+                    }
                 }
                 "li" => {
                     ensure_single_newline(&mut md);
-                    if let Some(n) = &mut list_ordered_counter {
+                    let depth = list_stack.len().saturating_sub(1).min(4);
+                    for _ in 0..depth {
+                        md.push_str("  ");
+                    }
+                    if let Some(Some(n)) = list_stack.last_mut() {
                         md.push_str(&format!("{n}. "));
                         *n += 1;
                     } else {
@@ -608,5 +705,57 @@ mod tests {
     fn skips_plain_unstructured_html_fragment() {
         let cf_html = "<!--StartFragment--><span>just plain words</span><!--EndFragment-->";
         assert!(html_fragment_to_markdown(cf_html).is_none());
+    }
+
+    #[test]
+    fn converts_nested_html_lists_and_inline_code_with_indentation() {
+        let html = "<!--StartFragment--><p>1. On <code>glasgow_fpga</code>, vias fail.</p><ul><li>Root cause with <code>kicad-cli pcb upgrade</code>.</li><li>Suggestion:<ul><li>When a board comes in, reload it.</li><li>Add a guard.</li></ul></li></ul><!--EndFragment-->";
+        let md = html_fragment_to_markdown(html).expect("nested markdown");
+        assert!(md.contains("`glasgow_fpga`"), "md was:\n{md}");
+        assert!(
+            md.contains("- Root cause with `kicad-cli pcb upgrade`."),
+            "md was:\n{md}"
+        );
+        assert!(
+            md.contains("  - When a board comes in, reload it."),
+            "md was:\n{md}"
+        );
+        assert!(md.contains("  - Add a guard."), "md was:\n{md}");
+
+        let blocks = parse_markdown_blocks(&md);
+        let nested_items: Vec<_> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                MarkdownBlock::ListItem { marker, indent, .. } if *indent > 0 => {
+                    Some((marker.as_str(), *indent))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(nested_items, vec![("◦", 1), ("◦", 1)]);
+    }
+
+    #[test]
+    fn parses_persian_ordered_lists_and_explicit_markdown_distinction() {
+        let plain_numbered =
+            "1. On glasgow_fpga, every routed via is deleted.\nFreerouting places vias.";
+        assert!(!has_explicit_markdown_syntax(plain_numbered));
+        assert!(contains_markdown_structure(plain_numbered));
+
+        let persian_md = "۱. مورد اول\n۲. مورد دوم\n  - زیرمورد";
+        let blocks = parse_markdown_blocks(persian_md);
+        assert_eq!(blocks.len(), 3);
+        assert!(matches!(
+            &blocks[0],
+            MarkdownBlock::ListItem { marker, indent: 0, .. } if marker == "۱."
+        ));
+        assert!(matches!(
+            &blocks[1],
+            MarkdownBlock::ListItem { marker, indent: 0, .. } if marker == "۲."
+        ));
+        assert!(matches!(
+            &blocks[2],
+            MarkdownBlock::ListItem { marker, indent: 1, .. } if marker == "◦"
+        ));
     }
 }

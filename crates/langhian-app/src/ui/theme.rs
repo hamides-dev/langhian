@@ -1,11 +1,12 @@
 use crate::ui::icons::{UiIcon, ui_icon};
+use crate::ui::rtl_text::{RtlSpan, rtl_rich_text};
 use iced::alignment::Horizontal;
 use iced::font::{Family, Weight};
 use iced::widget::scrollable::{self, Rail, Scrollbar, Scroller};
 use iced::widget::text::{self, Alignment as TextAlignment, Shaping};
 use iced::widget::{
-    Column, Row, Space, Stack, button, column, container, mouse_area, pick_list, rich_text, row,
-    span, text as wtext, text_editor, text_input, toggler,
+    Column, Row, Space, Stack, button, column, container, mouse_area, pick_list, row,
+    text as wtext, text_editor, text_input, toggler,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector,
@@ -250,10 +251,6 @@ pub fn square_icon_button<'a, M: 'a>(
     .height(Length::Fixed(size))
     .padding(0)
     .style(style)
-}
-
-pub fn has_rich_markdown(text_str: &str, preserve_markdown: bool) -> bool {
-    preserve_markdown && langhian_core::contains_markdown_structure(text_str)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1252,13 +1249,20 @@ pub fn render_markdown_with_highlights<'a, M: Clone + 'a>(
                 }
                 col = col.push(block_col.align_x(horizontal_for_dir(is_rtl)));
             }
-            MarkdownBlock::ListItem { marker, spans } => {
+            MarkdownBlock::ListItem {
+                marker,
+                indent,
+                spans,
+            } => {
                 let plain = spans_plain_text(&spans);
                 let is_rtl = detect_direction(&plain, lang_hint).is_rtl();
+                let line_h = if is_rtl { 1.68 } else { 1.48 };
                 let bullet = wtext(marker)
                     .size(base_size - 0.5)
+                    .line_height(text::LineHeight::Relative(line_h))
                     .color(p.accent_text)
-                    .font(font_for_text(&plain, lang_hint, Weight::Bold));
+                    .font(font_for_text(&plain, lang_hint, Weight::Bold))
+                    .shaping(Shaping::Advanced);
                 let body = render_inline_spans(
                     &spans,
                     &plain,
@@ -1270,6 +1274,22 @@ pub fn render_markdown_with_highlights<'a, M: Clone + 'a>(
                     Weight::Normal,
                     p.text_primary,
                 );
+                let indent_px = 6.0 + f32::from(indent) * 18.0;
+                let pad = if is_rtl {
+                    Padding {
+                        top: 0.0,
+                        right: indent_px,
+                        bottom: 0.0,
+                        left: 4.0,
+                    }
+                } else {
+                    Padding {
+                        top: 0.0,
+                        right: 4.0,
+                        bottom: 0.0,
+                        left: indent_px,
+                    }
+                };
                 col = col.push(
                     container(
                         rtl_row(is_rtl, vec![bullet.into(), body])
@@ -1277,7 +1297,8 @@ pub fn render_markdown_with_highlights<'a, M: Clone + 'a>(
                             .align_y(Alignment::Start)
                             .width(Length::Fill),
                     )
-                    .padding(Padding::from([0, 6])),
+                    .padding(pad)
+                    .width(Length::Fill),
                 );
             }
             MarkdownBlock::Blockquote { spans } => {
@@ -1329,6 +1350,7 @@ pub fn render_markdown_with_highlights<'a, M: Clone + 'a>(
                 inner = inner.push(
                     wtext(code)
                         .size((base_size - 1.5).max(11.5))
+                        .line_height(text::LineHeight::Relative(1.45))
                         .font(Font::MONOSPACE)
                         .color(p.text_primary),
                 );
@@ -1386,22 +1408,32 @@ fn render_inline_spans<'a, M: Clone + 'a>(
     let base_font = font_for_text(plain_sample, lang_hint, default_weight);
     let bold_font = font_for_text(plain_sample, lang_hint, Weight::Bold);
     let italic_font = font_for_text(plain_sample, lang_hint, Weight::Medium);
-    let dir = detect_direction(plain_sample, lang_hint);
-    let align = if dir.is_rtl() {
-        TextAlignment::Right
-    } else {
-        TextAlignment::Left
-    };
+    let is_rtl = detect_direction(plain_sample, lang_hint).is_rtl();
+    let line_h = if is_rtl { 1.68 } else { 1.48 };
+    let para_gap = if is_rtl { 7.0 } else { 5.0 };
+    let code_size = (size * 0.88).max(11.0);
 
-    let mut spans: Vec<text::Span<'a, VocabEntry, Font>> = Vec::new();
+    let mut spans: Vec<RtlSpan<VocabEntry>> = Vec::new();
     for part in inline_parts {
         if part.code {
-            spans.push(
-                span::<VocabEntry, Font>(part.text.clone())
-                    .font(Font::MONOSPACE)
-                    .color(p.accent_text)
-                    .background(p.bg_elevated),
-            );
+            spans.push(RtlSpan {
+                text: part.text.clone(),
+                font: Font::MONOSPACE,
+                size: Some(code_size),
+                color: p.accent_text,
+                background: Some(p.bg_elevated),
+                border_color: Some(p.border_subtle),
+                border_radius: 4.0,
+                padding: Padding {
+                    top: 0.0,
+                    right: 1.0,
+                    bottom: 0.0,
+                    left: 1.0,
+                },
+                underline: false,
+                is_code: true,
+                link: None,
+            });
         } else {
             let chosen_font = if part.bold {
                 bold_font
@@ -1418,17 +1450,20 @@ fn render_inline_spans<'a, M: Clone + 'a>(
         return Space::new().height(0).into();
     }
 
-    rich_text::<VocabEntry, M, Theme, iced::Renderer>(spans)
+    rtl_rich_text::<VocabEntry, M, Theme, iced::Renderer>(spans)
         .size(size)
         .font(base_font)
-        .align_x(align)
+        .line_height(text::LineHeight::Relative(line_h))
+        .paragraph_spacing(para_gap)
+        .lang_hint(lang_hint)
+        .color(default_color)
         .width(Length::Fill)
         .on_link_click(on_vocab_click)
         .into()
 }
 
-fn append_vocab_spans<'a>(
-    out: &mut Vec<text::Span<'a, VocabEntry, Font>>,
+fn append_vocab_spans(
+    out: &mut Vec<RtlSpan<VocabEntry>>,
     segment: &str,
     font: Font,
     p: ThemePalette,
@@ -1438,17 +1473,27 @@ fn append_vocab_spans<'a>(
     for part in vocab.highlight_segments(segment) {
         match part {
             TextSegment::Plain(txt) => {
-                out.push(span(txt).font(font).color(base_color));
+                out.push(RtlSpan::plain(txt, font, base_color));
             }
             TextSegment::Saved { text: txt, entry } => {
-                out.push(
-                    span(txt)
-                        .font(font)
-                        .color(p.vocab_highlight_text)
-                        .background(p.vocab_highlight_bg)
-                        .underline(true)
-                        .link(entry),
-                );
+                out.push(RtlSpan {
+                    text: txt,
+                    font,
+                    size: None,
+                    color: p.vocab_highlight_text,
+                    background: Some(p.vocab_highlight_bg),
+                    border_color: None,
+                    border_radius: 3.0,
+                    padding: Padding {
+                        top: 0.0,
+                        right: 2.0,
+                        bottom: 0.0,
+                        left: 2.0,
+                    },
+                    underline: true,
+                    is_code: false,
+                    link: Some(entry),
+                });
             }
         }
     }
@@ -1464,13 +1509,11 @@ pub fn render_highlighted_text<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let p = palette_for(mode);
     let font = font_for_text(text_str, lang_hint, Weight::Normal);
-    let align = if detect_direction(text_str, lang_hint).is_rtl() {
-        TextAlignment::Right
-    } else {
-        TextAlignment::Left
-    };
+    let is_rtl = detect_direction(text_str, lang_hint).is_rtl();
+    let line_h = if is_rtl { 1.68 } else { 1.48 };
+    let para_gap = if is_rtl { 7.0 } else { 5.0 };
 
-    let mut spans: Vec<text::Span<'a, VocabEntry, Font>> = Vec::new();
+    let mut spans: Vec<RtlSpan<VocabEntry>> = Vec::new();
     append_vocab_spans(&mut spans, text_str, font, p, p.text_primary, vocab);
 
     if spans.is_empty() {
@@ -1481,10 +1524,13 @@ pub fn render_highlighted_text<'a, M: Clone + 'a>(
             .into();
     }
 
-    rich_text::<VocabEntry, M, Theme, iced::Renderer>(spans)
+    rtl_rich_text::<VocabEntry, M, Theme, iced::Renderer>(spans)
         .size(size)
         .font(font)
-        .align_x(align)
+        .line_height(text::LineHeight::Relative(line_h))
+        .paragraph_spacing(para_gap)
+        .lang_hint(lang_hint)
+        .color(p.text_primary)
         .width(Length::Fill)
         .on_link_click(on_vocab_click)
         .into()

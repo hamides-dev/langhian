@@ -1449,7 +1449,14 @@ fn view_translate_tab<'a>(
                     Weight::Normal
                 ))
                 .size(14)
-                .padding([4, 2])
+                .line_height(
+                    if langhian_core::detect_direction(&state.source_editor.text(), None).is_rtl() {
+                        1.65
+                    } else {
+                        1.45
+                    }
+                )
+                .padding([4, 4])
                 .height(Length::Fill)
                 .style(seamless_editor_style(mode)),
         ]
@@ -1495,7 +1502,7 @@ fn view_translate_tab<'a>(
                 mode,
                 15.0,
             ))
-            .padding(Padding::from([0, 4]))
+            .padding(Padding::from([4, 10]))
             .width(Length::Fill),
             mode,
         )
